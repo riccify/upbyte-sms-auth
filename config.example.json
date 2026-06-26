@@ -1,0 +1,23 @@
+{
+  "pages": {
+    "gitea": {
+      "cloudflare_list_name": "upbyte_allow_gitea"
+    },
+    "kuma": {
+      "cloudflare_list_name": "upbyte_allow_kuma"
+    },
+    "uptime": {
+      "cloudflare_list_name": "upbyte_allow_uptime"
+    },
+    "srvup": {
+      "cloudflare_list_name": "upbyte_allow_srvup"
+    }
+  },
+  "users": [
+    {
+      "name": "Rick",
+      "phone": "+491700000000",
+      "totp_secret": "BASE32SECRET"
+    }
+  ]
+}

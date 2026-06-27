@@ -13,6 +13,8 @@ async def main() -> None:
         config=load_config(settings.config_path),
         db=Database(settings.db_path),
         cloudflare=CloudflareClient(settings.cloudflare_api_token, settings.cloudflare_account_id),
+        code_secret=settings.code_secret or settings.seven_webhook_secret,
+        public_base_url=settings.public_base_url,
     )
     try:
         count = await service.cleanup_expired()

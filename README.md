@@ -1,6 +1,7 @@
 # Upbyte SMS Auth
 
-Small FastAPI service for temporary Cloudflare IP allowlisting via inbound seven.io SMS webhooks.
+Small FastAPI service for temporary Cloudflare IP allowlisting via inbound seven.io SMS webhooks
+and a browser confirmation page at `allow.upbyte.de`.
 
 SMS format:
 
@@ -25,15 +26,21 @@ Supported time values:
 
 ## Model
 
-Each protected page has its own Cloudflare IP list. The service adds the requested IP to the page list and stores the expiry in SQLite. A periodic cleanup command removes expired grants from Cloudflare.
+The SMS command does not immediately allow the IP. It creates a short-lived 6 digit browser code,
+sends that code back by SMS, and stores the pending request in SQLite. The browser at the requested
+IP must enter the code on `allow.upbyte.de`; only then does the service add the IP to Cloudflare.
+
+For Upbyte v1 all protected pages use the shared Cloudflare account list `allow_upbyte`. A periodic
+cleanup command removes expired grants from Cloudflare, but keeps a shared IP in the list while
+another page grant for the same IP is still active.
 
 Expected Cloudflare WAF model:
 
 ```text
-gitea.upbyte.de  -> allow only IPs in upbyte_allow_gitea
-kuma.upbyte.de   -> allow only IPs in upbyte_allow_kuma
-uptime.upbyte.de -> allow only IPs in upbyte_allow_uptime
-srvup.upbyte.de  -> allow only IPs in upbyte_allow_srvup
+gitea.upbyte.de  -> allow only IPs in allow_upbyte
+kuma.upbyte.de   -> allow only IPs in allow_upbyte
+uptime.upbyte.de -> allow only IPs in allow_upbyte
+srvup.upbyte.de  -> allow only IPs in allow_upbyte
 ```
 
 ## Config
@@ -50,9 +57,17 @@ CLOUDFLARE_ACCOUNT_ID=...
 SEVEN_WEBHOOK_SECRET=...
 SEVEN_API_KEY=...
 SEVEN_REPLY_FROM=...
+SMS_ALLOW_CODE_SECRET=...
+SMS_ALLOW_PUBLIC_BASE_URL=https://allow.upbyte.de
+SMS_ALLOW_TOTP_SETUP_TOKEN=...
 ```
 
-`SEVEN_WEBHOOK_SECRET`, `SEVEN_API_KEY`, and `SEVEN_REPLY_FROM` are optional for local development. In production, set `SEVEN_WEBHOOK_SECRET` and configure seven.io to sign webhooks.
+`SEVEN_WEBHOOK_SECRET`, `SEVEN_API_KEY`, and `SEVEN_REPLY_FROM` are optional for local development.
+In production, set `SEVEN_WEBHOOK_SECRET` and configure seven.io to sign webhooks.
+
+`SMS_ALLOW_CODE_SECRET` signs the temporary browser codes before storing them. If omitted, the
+service falls back to `SEVEN_WEBHOOK_SECRET`. `SMS_ALLOW_TOTP_SETUP_TOKEN` enables the private
+authenticator QR setup view at `/?setup_token=<token>`; leave it empty to hide the QR setup block.
 
 ## Run Locally
 

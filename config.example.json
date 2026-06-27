@@ -1,16 +1,16 @@
 {
   "pages": {
     "gitea": {
-      "cloudflare_list_name": "upbyte_allow_gitea"
+      "cloudflare_list_name": "allow_upbyte"
     },
     "kuma": {
-      "cloudflare_list_name": "upbyte_allow_kuma"
+      "cloudflare_list_name": "allow_upbyte"
     },
     "uptime": {
-      "cloudflare_list_name": "upbyte_allow_uptime"
+      "cloudflare_list_name": "allow_upbyte"
     },
     "srvup": {
-      "cloudflare_list_name": "upbyte_allow_srvup"
+      "cloudflare_list_name": "allow_upbyte"
     }
   },
   "users": [

@@ -22,6 +22,22 @@ CREATE TABLE IF NOT EXISTS grants (
 
 CREATE INDEX IF NOT EXISTS idx_grants_expires_at ON grants(expires_at);
 CREATE INDEX IF NOT EXISTS idx_grants_revoked_at ON grants(revoked_at);
+
+CREATE TABLE IF NOT EXISTS pending_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    page TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    code_hash TEXT NOT NULL UNIQUE,
+    requester_phone TEXT NOT NULL,
+    requester_name TEXT NOT NULL,
+    access_expires_at TEXT NOT NULL,
+    code_expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_codes_code_hash ON pending_codes(code_hash);
+CREATE INDEX IF NOT EXISTS idx_pending_codes_expires_at ON pending_codes(code_expires_at);
 """
 
 
@@ -114,3 +130,84 @@ class Database:
     def mark_revoked(self, grant_id: int) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE grants SET revoked_at = ? WHERE id = ?", (iso(utcnow()), grant_id))
+
+    def has_active_grant_for_ip(
+        self,
+        *,
+        list_name: str,
+        ip: str,
+        exclude_grant_id: int | None = None,
+    ) -> bool:
+        now = iso(utcnow())
+        params: list[object] = [list_name, ip, now]
+        clause = ""
+        if exclude_grant_id is not None:
+            clause = "AND id != ?"
+            params.append(exclude_grant_id)
+
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT 1 FROM grants
+                WHERE revoked_at IS NULL
+                  AND list_name = ?
+                  AND ip = ?
+                  AND expires_at > ?
+                  {clause}
+                LIMIT 1
+                """,
+                params,
+            ).fetchone()
+            return row is not None
+
+    def create_pending_code(
+        self,
+        *,
+        page: str,
+        ip: str,
+        code_hash: str,
+        requester_phone: str,
+        requester_name: str,
+        access_expires_at: datetime,
+        code_expires_at: datetime,
+    ) -> None:
+        now = iso(utcnow())
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_codes (
+                    page, ip, code_hash, requester_phone, requester_name,
+                    access_expires_at, code_expires_at, created_at, used_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    page,
+                    ip,
+                    code_hash,
+                    requester_phone,
+                    requester_name,
+                    iso(access_expires_at),
+                    iso(code_expires_at),
+                    now,
+                ),
+            )
+
+    def get_active_pending_code(self, code_hash: str) -> sqlite3.Row | None:
+        now = iso(utcnow())
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM pending_codes
+                WHERE code_hash = ? AND used_at IS NULL AND code_expires_at > ?
+                """,
+                (code_hash, now),
+            ).fetchone()
+            return row
+
+    def mark_pending_used(self, pending_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE pending_codes SET used_at = ? WHERE id = ?",
+                (iso(utcnow()), pending_id),
+            )

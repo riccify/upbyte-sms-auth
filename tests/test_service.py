@@ -1,0 +1,126 @@
+from datetime import timedelta
+import re
+
+import pyotp
+import pytest
+
+from app.config import AppConfig, PageConfig, UserConfig
+from app.db import Database, utcnow
+from app.service import SmsAllowService
+
+
+class FakeCloudflare:
+    def __init__(self) -> None:
+        self.added: list[tuple[str, str, str]] = []
+        self.removed: list[tuple[str, str, str | None]] = []
+
+    async def add_ip(self, *, list_name: str, ip: str, comment: str) -> str:
+        self.added.append((list_name, ip, comment))
+        return f"{list_name}:{ip}"
+
+    async def remove_ip(self, *, list_name: str, ip: str, list_item_id: str | None = None) -> None:
+        self.removed.append((list_name, ip, list_item_id))
+
+
+def make_service(tmp_path, cloudflare: FakeCloudflare | None = None) -> SmsAllowService:
+    user = UserConfig(
+        name="Rick",
+        phone="+491700000000",
+        totp_secret=pyotp.random_base32(),
+    )
+    config = AppConfig(
+        pages={
+            "gitea": PageConfig(name="gitea", cloudflare_list_name="allow_upbyte"),
+            "srvup": PageConfig(name="srvup", cloudflare_list_name="allow_upbyte"),
+        },
+        users_by_phone={user.phone: user},
+    )
+    db = Database(str(tmp_path / "sms_allow.sqlite3"))
+    return SmsAllowService(
+        config=config,
+        db=db,
+        cloudflare=cloudflare or FakeCloudflare(),
+        code_secret="test-secret",
+        public_base_url="https://allow.upbyte.de",
+    )
+
+
+@pytest.mark.anyio
+async def test_sms_creates_browser_code_before_cloudflare_allow(tmp_path) -> None:
+    fake_cloudflare = FakeCloudflare()
+    service = make_service(tmp_path, fake_cloudflare)
+    user = next(iter(service.config.users_by_phone.values()))
+    totp_code = pyotp.TOTP(user.totp_secret).now()
+
+    reply = await service.handle_sms(
+        phone=user.phone,
+        text=f"allow gitea 198.51.100.10 1h {totp_code}",
+    )
+
+    code = re.search(r"\b(\d{6})\b", reply)
+    assert code
+    assert fake_cloudflare.added == []
+
+    ok, message, next_url = await service.verify_browser_code(
+        code=code.group(1),
+        browser_ip="198.51.100.10",
+    )
+
+    assert ok is True
+    assert "Access granted" in message
+    assert next_url == "https://gitea.upbyte.de/"
+    assert fake_cloudflare.added[0][0:2] == ("allow_upbyte", "198.51.100.10")
+
+
+@pytest.mark.anyio
+async def test_browser_code_is_bound_to_requested_ip(tmp_path) -> None:
+    service = make_service(tmp_path)
+    user = next(iter(service.config.users_by_phone.values()))
+    totp_code = pyotp.TOTP(user.totp_secret).now()
+
+    reply = await service.handle_sms(
+        phone=user.phone,
+        text=f"allow gitea 198.51.100.10 1h {totp_code}",
+    )
+    code = re.search(r"\b(\d{6})\b", reply)
+    assert code
+
+    ok, message, next_url = await service.verify_browser_code(
+        code=code.group(1),
+        browser_ip="203.0.113.9",
+    )
+
+    assert ok is False
+    assert "198.51.100.10" in message
+    assert next_url is None
+
+
+@pytest.mark.anyio
+async def test_cleanup_keeps_shared_list_ip_while_another_page_is_active(tmp_path) -> None:
+    fake_cloudflare = FakeCloudflare()
+    service = make_service(tmp_path, fake_cloudflare)
+    user = next(iter(service.config.users_by_phone.values()))
+
+    service.db.upsert_grant(
+        page="gitea",
+        ip="198.51.100.10",
+        list_name="allow_upbyte",
+        list_item_id="shared-item",
+        requester_phone=user.phone,
+        requester_name=user.name,
+        expires_at=utcnow() - timedelta(minutes=1),
+    )
+    service.db.upsert_grant(
+        page="srvup",
+        ip="198.51.100.10",
+        list_name="allow_upbyte",
+        list_item_id="shared-item",
+        requester_phone=user.phone,
+        requester_name=user.name,
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+
+    count = await service.cleanup_expired()
+
+    assert count == 1
+    assert fake_cloudflare.removed == []

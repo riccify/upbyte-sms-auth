@@ -333,6 +333,27 @@ class Database:
                 )
             )
 
+    def active_grants(self) -> list[sqlite3.Row]:
+        now = iso(utcnow())
+        with self.connect() as conn:
+            return list(
+                conn.execute(
+                    """
+                    SELECT grants.*, cloudflare_accounts.name AS account_name
+                    FROM grants
+                    LEFT JOIN cloudflare_accounts
+                      ON cloudflare_accounts.slug = COALESCE(grants.account_slug, grants.page)
+                    WHERE grants.revoked_at IS NULL AND grants.expires_at > ?
+                    ORDER BY grants.expires_at ASC
+                    """,
+                    (now,),
+                )
+            )
+
+    def get_grant(self, grant_id: int) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute("SELECT * FROM grants WHERE id = ?", (grant_id,)).fetchone()
+
     def mark_revoked(self, grant_id: int) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE grants SET revoked_at = ? WHERE id = ?", (iso(utcnow()), grant_id))

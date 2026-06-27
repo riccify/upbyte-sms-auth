@@ -12,6 +12,7 @@ from app.admin import (
     login_page,
     redirect,
     require_admin,
+    revoke_grant,
     save_cloudflare_account,
     save_protected_host,
     save_sender,
@@ -207,6 +208,18 @@ async def admin_senders_save(request: Request):
     data = await form(request)
     try:
         message = save_sender(request.app.state.db, data)
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
+
+
+@app.post("/admin/grants/revoke")
+async def admin_grant_revoke(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = await revoke_grant(request.app.state.db, int(data.get("grant_id", "0")))
         return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
     except Exception as exc:
         return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))

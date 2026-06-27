@@ -4,8 +4,10 @@ import re
 import pyotp
 import pytest
 
+import app.admin
 from app.config import AppConfig, PageConfig, UserConfig
 from app.db import Database, utcnow
+from app.admin import revoke_grant
 from app.service import SmsAllowService
 
 
@@ -152,3 +154,28 @@ async def test_cleanup_keeps_shared_list_ip_while_another_page_is_active(tmp_pat
 
     assert count == 1
     assert fake_cloudflare.removed == []
+
+
+@pytest.mark.anyio
+async def test_admin_revoke_removes_active_grant(tmp_path, monkeypatch) -> None:
+    service = make_service(tmp_path)
+    fake_cloudflare = FakeCloudflare()
+    monkeypatch.setattr(app.admin, "CloudflareClient", lambda token, account_id: fake_cloudflare)
+    user = next(iter(service.config.users_by_phone.values()))
+    service.db.upsert_grant(
+        page="upbyte",
+        account_slug="upbyte",
+        ip="198.51.100.10",
+        list_name="allow_upbyte",
+        list_item_id="item-id",
+        requester_phone=user.phone,
+        requester_name=user.name,
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+    grant = service.db.active_grants()[0]
+
+    message = await revoke_grant(service.db, int(grant["id"]))
+
+    assert "198.51.100.10" in message
+    assert service.db.active_grants() == []
+    assert fake_cloudflare.removed == [("allow_upbyte", "198.51.100.10", "item-id")]

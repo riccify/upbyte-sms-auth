@@ -129,6 +129,7 @@ def render_admin_shell(title: str, body: str, *, message: str = "", error: str =
       min-height:40px; border:1px solid rgba(0,200,240,.34); border-radius:4px;
       background:var(--cyan); color:#071013; font-weight:800; padding:9px 13px; cursor:pointer;
     }}
+    button.danger {{ background:var(--error); border-color:rgba(239,68,68,.45); color:#fff; }}
     table {{ width:100%; border-collapse:collapse; }}
     th,td {{ text-align:left; padding:9px 8px; border-top:1px solid var(--border); vertical-align:top; }}
     th {{ color:var(--muted); font-size:.76rem; font-weight:600; }}
@@ -191,6 +192,7 @@ def dashboard(db: Database, base_url: str, *, message: str = "", error: str = ""
     accounts = db.list_cloudflare_accounts()
     hosts = db.list_protected_hosts()
     senders = db.list_senders()
+    active_grants = db.active_grants()
     account_options = "".join(
         f'<option value="{html.escape(row["slug"])}">{html.escape(row["slug"])}</option>'
         for row in accounts
@@ -233,6 +235,23 @@ def dashboard(db: Database, base_url: str, *, message: str = "", error: str = ""
         """
         for row in senders
     ) or '<tr><td colspan="3" class="muted">No senders yet.</td></tr>'
+    grant_rows = "".join(
+        f"""
+        <tr>
+          <td><code>{html.escape(row['account_slug'] or row['page'])}</code></td>
+          <td><code>{html.escape(row['ip'])}</code></td>
+          <td>{html.escape(row['requester_name'])}<br><span class="muted">{html.escape(row['requester_phone'])}</span></td>
+          <td><code>{html.escape(row['expires_at'])}</code></td>
+          <td>
+            <form method="post" action="/admin/grants/revoke">
+              <input type="hidden" name="grant_id" value="{int(row['id'])}" />
+              <button type="submit" class="danger">Remove</button>
+            </form>
+          </td>
+        </tr>
+        """
+        for row in active_grants
+    ) or '<tr><td colspan="5" class="muted">No active allowlisted IPs.</td></tr>'
     return render_admin_shell(
         "Dashboard",
         f"""
@@ -271,6 +290,10 @@ def dashboard(db: Database, base_url: str, *, message: str = "", error: str = ""
         <section class="panel wide">
           <h2>Cloudflare Accounts</h2>
           <table><thead><tr><th>Slug</th><th>Name</th><th>Account ID</th><th>List</th><th></th></tr></thead><tbody>{account_rows}</tbody></table>
+        </section>
+        <section class="panel wide">
+          <h2>Active Allowlist</h2>
+          <table><thead><tr><th>Account</th><th>IP</th><th>Sender</th><th>Expires</th><th></th></tr></thead><tbody>{grant_rows}</tbody></table>
         </section>
         <section class="panel wide">
           <h2>Protected Hosts</h2>
@@ -382,3 +405,29 @@ def save_sender(db: Database, data: dict[str, str]) -> str:
         setup_token=secrets.token_urlsafe(32),
     )
     return f"Sender {phone} saved. Use the private QR link below."
+
+
+async def revoke_grant(db: Database, grant_id: int) -> str:
+    grant = db.get_grant(grant_id)
+    if not grant:
+        raise ValueError("grant not found")
+    if grant["revoked_at"]:
+        return "Grant was already removed."
+
+    account_slug = grant["account_slug"] or grant["page"]
+    account = db.get_cloudflare_account(account_slug)
+    if not account:
+        raise ValueError("Cloudflare account not found")
+
+    client = CloudflareClient(account["api_token"], account["account_id"])
+    try:
+        await client.remove_ip(
+            list_name=grant["list_name"],
+            ip=grant["ip"],
+            list_item_id=grant["list_item_id"],
+        )
+    finally:
+        await client.close()
+
+    db.mark_revoked(grant_id)
+    return f"Removed {grant['ip']} from {account_slug}."

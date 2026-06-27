@@ -10,3 +10,14 @@ services:
     volumes:
       - ./config.json:/data/config.json:ro
       - ./data:/data
+
+  sms-allow-cleanup:
+    build: .
+    container_name: upbyte-sms-allow-cleanup
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: sh -c "while true; do python -m app.cleanup; sleep 300; done"
+    volumes:
+      - ./config.json:/data/config.json:ro
+      - ./data:/data

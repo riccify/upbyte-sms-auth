@@ -160,7 +160,7 @@ class CloudflareClient:
             data = await self._request(
                 "GET",
                 f"/accounts/{self.account_id}/rules/lists/{list_id}/items",
-                params={"per_page": 1000, "page": page},
+                params={"per_page": 100, "page": page},
             )
             for item in data.get("result", []):
                 if item.get("ip") == ip:

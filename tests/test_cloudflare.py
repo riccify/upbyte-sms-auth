@@ -27,6 +27,14 @@ class FakeHttpClient:
                     "result": [{"id": "list-id", "name": "allow_upbyte"}],
                 }
             )
+        if url.endswith("/rules/lists/list-id/items"):
+            return FakeResponse(
+                {
+                    "success": True,
+                    "result": [],
+                    "result_info": {"total_pages": 1},
+                }
+            )
         return FakeResponse({"success": True, "result": {"operation_id": "op-id"}})
 
 
@@ -42,3 +50,15 @@ async def test_remove_ip_uses_bulk_delete_payload() -> None:
     assert method == "DELETE"
     assert url == "/accounts/account-id/rules/lists/list-id/items"
     assert kwargs["json"] == {"items": [{"id": "item-id"}]}
+
+
+@pytest.mark.anyio
+async def test_find_ip_uses_cloudflare_safe_page_size() -> None:
+    client = CloudflareClient("token", "account-id")
+    fake = FakeHttpClient()
+    client.client = fake
+
+    await client.find_ip_item_id("list-id", "192.0.2.123")
+
+    _, _, kwargs = fake.calls[-1]
+    assert kwargs["params"]["per_page"] == 100

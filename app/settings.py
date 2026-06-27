@@ -19,6 +19,7 @@ class Settings(BaseSettings):
 
     max_body_bytes: int = Field(64_000, alias="SMS_ALLOW_MAX_BODY_BYTES")
     code_secret: str = Field("", alias="SMS_ALLOW_CODE_SECRET")
+    admin_secret: str = Field("", alias="SMS_ALLOW_ADMIN_SECRET")
     public_base_url: str = Field("https://allow.upbyte.de", alias="SMS_ALLOW_PUBLIC_BASE_URL")
     totp_setup_token: str = Field("", alias="SMS_ALLOW_TOTP_SETUP_TOKEN")
 

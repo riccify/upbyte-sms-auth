@@ -10,9 +10,14 @@ from app.service import SmsAllowService
 
 
 class FakeCloudflare:
-    def __init__(self) -> None:
+    last = None
+
+    def __init__(self, api_token: str = "", account_id: str = "") -> None:
+        self.api_token = api_token
+        self.account_id = account_id
         self.added: list[tuple[str, str, str]] = []
         self.removed: list[tuple[str, str, str | None]] = []
+        FakeCloudflare.last = self
 
     async def add_ip(self, *, list_name: str, ip: str, comment: str) -> str:
         self.added.append((list_name, ip, comment))
@@ -20,6 +25,9 @@ class FakeCloudflare:
 
     async def remove_ip(self, *, list_name: str, ip: str, list_item_id: str | None = None) -> None:
         self.removed.append((list_name, ip, list_item_id))
+
+    async def close(self) -> None:
+        return None
 
 
 def make_service(tmp_path, cloudflare: FakeCloudflare | None = None) -> SmsAllowService:
@@ -36,12 +44,30 @@ def make_service(tmp_path, cloudflare: FakeCloudflare | None = None) -> SmsAllow
         users_by_phone={user.phone: user},
     )
     db = Database(str(tmp_path / "sms_allow.sqlite3"))
+    db.upsert_cloudflare_account(
+        slug="upbyte",
+        name="Upbyte",
+        account_id="account-id",
+        api_token="token",
+        list_name="allow_upbyte",
+    )
+    db.add_sender(
+        name=user.name,
+        phone=user.phone,
+        totp_secret=user.totp_secret,
+        setup_token="setup-token",
+    )
+    fake = cloudflare or FakeCloudflare()
+
+    def factory(api_token: str, account_id: str) -> FakeCloudflare:
+        return fake
+
     return SmsAllowService(
         config=config,
         db=db,
-        cloudflare=cloudflare or FakeCloudflare(),
         code_secret="test-secret",
         public_base_url="https://allow.upbyte.de",
+        cloudflare_factory=factory,
     )
 
 
@@ -54,7 +80,7 @@ async def test_sms_creates_browser_code_before_cloudflare_allow(tmp_path) -> Non
 
     reply = await service.handle_sms(
         phone=user.phone,
-        text=f"allow gitea 198.51.100.10 1h {totp_code}",
+        text=f"allow upbyte 198.51.100.10 1h {totp_code}",
     )
 
     code = re.search(r"\b(\d{6})\b", reply)
@@ -68,7 +94,7 @@ async def test_sms_creates_browser_code_before_cloudflare_allow(tmp_path) -> Non
 
     assert ok is True
     assert "Access granted" in message
-    assert next_url == "https://gitea.upbyte.de/"
+    assert next_url == "https://allow.upbyte.de/"
     assert fake_cloudflare.added[0][0:2] == ("allow_upbyte", "198.51.100.10")
 
 
@@ -80,7 +106,7 @@ async def test_browser_code_is_bound_to_requested_ip(tmp_path) -> None:
 
     reply = await service.handle_sms(
         phone=user.phone,
-        text=f"allow gitea 198.51.100.10 1h {totp_code}",
+        text=f"allow upbyte 198.51.100.10 1h {totp_code}",
     )
     code = re.search(r"\b(\d{6})\b", reply)
     assert code
@@ -103,6 +129,7 @@ async def test_cleanup_keeps_shared_list_ip_while_another_page_is_active(tmp_pat
 
     service.db.upsert_grant(
         page="gitea",
+        account_slug="upbyte",
         ip="198.51.100.10",
         list_name="allow_upbyte",
         list_item_id="shared-item",
@@ -112,6 +139,7 @@ async def test_cleanup_keeps_shared_list_ip_while_another_page_is_active(tmp_pat
     )
     service.db.upsert_grant(
         page="srvup",
+        account_slug="upbyte",
         ip="198.51.100.10",
         list_name="allow_upbyte",
         list_item_id="shared-item",

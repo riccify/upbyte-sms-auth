@@ -14,7 +14,7 @@ TIME_VALUES = {
 
 @dataclass(frozen=True)
 class AllowCommand:
-    page: str
+    account: str
     ip: str
     duration: timedelta
     totp_code: str
@@ -23,9 +23,9 @@ class AllowCommand:
 def parse_allow_command(text: str) -> AllowCommand:
     parts = re.split(r"\s+", text.strip())
     if len(parts) != 5 or parts[0].lower() != "allow":
-        raise ValueError("expected: allow <page> <ip> <time> <2fa>")
+        raise ValueError("expected: allow <cf account> <ip> <time> <2fa>")
 
-    page = parts[1].lower()
+    account = parts[1].lower()
     try:
         ip = str(ipaddress.ip_address(parts[2]))
     except ValueError as exc:
@@ -39,4 +39,4 @@ def parse_allow_command(text: str) -> AllowCommand:
     if not re.fullmatch(r"\d{4,8}", code):
         raise ValueError("2FA code must be 4 to 8 digits")
 
-    return AllowCommand(page=page, ip=ip, duration=TIME_VALUES[time_value], totp_code=code)
+    return AllowCommand(account=account, ip=ip, duration=TIME_VALUES[time_value], totp_code=code)

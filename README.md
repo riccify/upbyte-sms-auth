@@ -6,15 +6,14 @@ and a browser confirmation page at `allow.upbyte.de`.
 SMS format:
 
 ```text
-allow <page> <ip> <time> <2fa>
+allow <cf-account> <ip> <time> <2fa>
 ```
 
 Examples:
 
 ```text
-allow gitea 123.123.123.123 1d 123456
-allow kuma 123.123.123.123 1h 123456
-allow all 123.123.123.123 1w 123456
+allow upbyte 123.123.123.123 1d 123456
+allow grundboden 123.123.123.123 1h 123456
 ```
 
 Supported time values:
@@ -30,17 +29,19 @@ The SMS command does not immediately allow the IP. It creates a short-lived 6 di
 sends that code back by SMS, and stores the pending request in SQLite. The browser at the requested
 IP must enter the code on `allow.upbyte.de`; only then does the service add the IP to Cloudflare.
 
-For Upbyte v1 all protected pages use the shared Cloudflare account list `allow_upbyte`. A periodic
+The admin area at `/admin` owns the runtime configuration. On first open it asks for an admin
+password. After login you can add Cloudflare accounts, protected hostnames and SMS sender numbers.
+Each sender gets a private authenticator QR setup link.
+
+Each Cloudflare account uses one account-level IP list, for example `allow_upbyte`. A periodic
 cleanup command removes expired grants from Cloudflare, but keeps a shared IP in the list while
-another page grant for the same IP is still active.
+another grant for the same account/IP is still active.
 
 Expected Cloudflare WAF model:
 
 ```text
 gitea.upbyte.de  -> allow only IPs in allow_upbyte
-kuma.upbyte.de   -> allow only IPs in allow_upbyte
-uptime.upbyte.de -> allow only IPs in allow_upbyte
-srvup.upbyte.de  -> allow only IPs in allow_upbyte
+app.dev.grundboden.de -> allow only IPs in allow_grundboden
 ```
 
 ## Config
@@ -58,16 +59,16 @@ SEVEN_WEBHOOK_SECRET=...
 SEVEN_API_KEY=...
 SEVEN_REPLY_FROM=...
 SMS_ALLOW_CODE_SECRET=...
+SMS_ALLOW_ADMIN_SECRET=...
 SMS_ALLOW_PUBLIC_BASE_URL=https://allow.upbyte.de
-SMS_ALLOW_TOTP_SETUP_TOKEN=...
 ```
 
 `SEVEN_WEBHOOK_SECRET`, `SEVEN_API_KEY`, and `SEVEN_REPLY_FROM` are optional for local development.
 In production, set `SEVEN_WEBHOOK_SECRET` and configure seven.io to sign webhooks.
 
 `SMS_ALLOW_CODE_SECRET` signs the temporary browser codes before storing them. If omitted, the
-service falls back to `SEVEN_WEBHOOK_SECRET`. `SMS_ALLOW_TOTP_SETUP_TOKEN` enables the private
-authenticator QR setup view at `/?setup_token=<token>`; leave it empty to hide the QR setup block.
+service falls back to `SEVEN_WEBHOOK_SECRET`. `SMS_ALLOW_ADMIN_SECRET` signs the admin session
+cookie.
 
 ## Run Locally
 

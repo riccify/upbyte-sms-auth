@@ -3,7 +3,23 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from app.cloudflare import CloudflareClient
+from app.admin import (
+    SESSION_COOKIE,
+    check_cloudflare_account,
+    dashboard,
+    form,
+    hash_password,
+    login_page,
+    redirect,
+    require_admin,
+    save_cloudflare_account,
+    save_protected_host,
+    save_sender,
+    setup_page,
+    setup_qr_page,
+    sign_session,
+    verify_password,
+)
 from app.config import load_config
 from app.db import Database
 from app.service import SmsAllowService
@@ -17,18 +33,18 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     config = load_config(settings.config_path)
     db = Database(settings.db_path)
-    cloudflare = CloudflareClient(settings.cloudflare_api_token, settings.cloudflare_account_id)
+    seed_from_legacy_config(db, config, settings)
     app.state.settings = settings
     app.state.config = config
+    app.state.db = db
+    app.state.admin_secret = settings.admin_secret or settings.code_secret or "development-admin-secret"
     app.state.service = SmsAllowService(
         config=config,
         db=db,
-        cloudflare=cloudflare,
         code_secret=settings.code_secret or settings.seven_webhook_secret,
         public_base_url=settings.public_base_url,
     )
     yield
-    await cloudflare.close()
 
 
 app = FastAPI(title="Upbyte SMS Auth", version="0.1.0", lifespan=lifespan)
@@ -41,16 +57,9 @@ async def health() -> dict[str, str]:
 
 @app.get("/", response_class=HTMLResponse)
 async def allow_form(request: Request) -> HTMLResponse:
-    settings = request.app.state.settings
-    config = request.app.state.config
     return HTMLResponse(
         render_allow_page(
             ip=client_ip(request),
-            pages=sorted(config.pages),
-            setup_enabled=bool(settings.totp_setup_token),
-            setup_token=request.query_params.get("setup_token", ""),
-            configured_setup_token=settings.totp_setup_token,
-            users=list(config.users_by_phone.values()),
         )
     )
 
@@ -65,21 +74,139 @@ async def verify_code(request: Request):
     if ok and next_url:
         return RedirectResponse(next_url, status_code=303)
 
-    settings = request.app.state.settings
-    config = request.app.state.config
     return HTMLResponse(
         render_allow_page(
             ip=client_ip(request),
-            pages=sorted(config.pages),
             message=message,
             message_tone="error",
-            setup_enabled=bool(settings.totp_setup_token),
-            setup_token="",
-            configured_setup_token=settings.totp_setup_token,
-            users=list(config.users_by_phone.values()),
         ),
         status_code=400,
     )
+
+
+@app.get("/setup/{setup_token}", response_class=HTMLResponse)
+async def sender_setup_qr(request: Request, setup_token: str) -> HTMLResponse:
+    sender = request.app.state.db.get_sender_by_setup_token(setup_token)
+    if not sender:
+        return HTMLResponse("Setup link not found", status_code=404)
+    return setup_qr_page(sender)
+
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_home(request: Request):
+    db = request.app.state.db
+    if not db.admin_password_hash():
+        return redirect("/admin/setup")
+    if not require_admin(request):
+        return login_page()
+    return dashboard(db, request.app.state.settings.public_base_url)
+
+
+@app.get("/admin/setup", response_class=HTMLResponse)
+async def admin_setup_get(request: Request):
+    if request.app.state.db.admin_password_hash():
+        return redirect("/admin")
+    return setup_page()
+
+
+@app.post("/admin/setup")
+async def admin_setup_post(request: Request):
+    db = request.app.state.db
+    if db.admin_password_hash():
+        return redirect("/admin")
+    data = await form(request)
+    password = data.get("password", "")
+    if len(password) < 10:
+        return setup_page("Password must have at least 10 characters.")
+    if password != data.get("password_confirm", ""):
+        return setup_page("Passwords do not match.")
+    db.set_admin_password_hash(hash_password(password))
+    response = redirect("/admin")
+    response.set_cookie(
+        SESSION_COOKIE,
+        sign_session(request.app.state.admin_secret),
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+    return response
+
+
+@app.post("/admin/login")
+async def admin_login(request: Request):
+    db = request.app.state.db
+    data = await form(request)
+    stored = db.admin_password_hash()
+    if not stored or not verify_password(data.get("password", ""), stored):
+        return login_page("Invalid password.")
+    response = redirect("/admin")
+    response.set_cookie(
+        SESSION_COOKIE,
+        sign_session(request.app.state.admin_secret),
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+    return response
+
+
+@app.get("/admin/logout")
+async def admin_logout() -> RedirectResponse:
+    response = redirect("/admin")
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@app.post("/admin/cloudflare")
+async def admin_cloudflare_save(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = await save_cloudflare_account(request.app.state.db, data)
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
+
+
+@app.post("/admin/cloudflare/check")
+async def admin_cloudflare_check(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = await check_cloudflare_account(request.app.state.db, data.get("slug", ""))
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
+
+
+@app.post("/admin/hosts")
+async def admin_hosts_save(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = await save_protected_host(
+            request.app.state.db,
+            data,
+            request.app.state.settings.public_base_url,
+        )
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
+
+
+@app.post("/admin/senders")
+async def admin_senders_save(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = save_sender(request.app.state.db, data)
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
 
 
 @app.post("/webhooks/seven")
@@ -102,3 +229,33 @@ async def seven_webhook(request: Request) -> JSONResponse:
         text=message,
     )
     return JSONResponse({"status": status, "message": message})
+
+
+def seed_from_legacy_config(db: Database, config, settings) -> None:
+    if settings.cloudflare_api_token and settings.cloudflare_account_id and not db.list_cloudflare_accounts():
+        db.upsert_cloudflare_account(
+            slug="upbyte",
+            name="Upbyte",
+            account_id=settings.cloudflare_account_id,
+            api_token=settings.cloudflare_api_token,
+            list_name="allow_upbyte",
+        )
+    if config.users_by_phone and not db.list_senders():
+        user = next(iter(config.users_by_phone.values()))
+        db.seed_sender_if_empty(
+            name=user.name,
+            phone=user.phone,
+            totp_secret=user.totp_secret,
+            setup_token=settings.totp_setup_token or "legacy-setup-token",
+        )
+    if db.get_cloudflare_account("upbyte") and not db.list_protected_hosts():
+        hostnames = {
+            "gitea": "gitea.upbyte.de",
+            "kuma": "kuma.upbyte.de",
+            "uptime": "uptime.upbyte.de",
+            "srvup": "srvup.upbyte.de",
+        }
+        for page in config.pages:
+            hostname = hostnames.get(page)
+            if hostname:
+                db.upsert_protected_host(account_slug="upbyte", hostname=hostname)

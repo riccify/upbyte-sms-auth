@@ -48,6 +48,112 @@ class CloudflareClient:
                 return CloudflareList(id=item["id"], name=item["name"])
         raise CloudflareError(f"Cloudflare list not found: {name}")
 
+    async def verify_token(self) -> dict:
+        return await self._request("GET", "/user/tokens/verify")
+
+    async def ensure_ip_list(self, name: str, description: str = "SMS allowlist") -> CloudflareList:
+        try:
+            return await self.get_list_by_name(name)
+        except CloudflareError:
+            data = await self._request(
+                "POST",
+                f"/accounts/{self.account_id}/rules/lists",
+                json={
+                    "name": name,
+                    "description": description,
+                    "kind": "ip",
+                },
+            )
+            result = data.get("result") or {}
+            return CloudflareList(id=result["id"], name=result["name"])
+
+    async def list_zones(self) -> list[dict]:
+        page = 1
+        zones: list[dict] = []
+        while True:
+            data = await self._request("GET", "/zones", params={"per_page": 50, "page": page})
+            zones.extend(data.get("result", []))
+            info = data.get("result_info") or {}
+            if page >= int(info.get("total_pages") or 1):
+                return zones
+            page += 1
+
+    async def zone_for_hostname(self, hostname: str) -> dict:
+        hostname = hostname.rstrip(".").lower()
+        matches = [
+            zone
+            for zone in await self.list_zones()
+            if hostname == zone.get("name") or hostname.endswith("." + str(zone.get("name")))
+        ]
+        if not matches:
+            raise CloudflareError(f"no readable Cloudflare zone found for {hostname}")
+        return sorted(matches, key=lambda zone: len(str(zone.get("name"))), reverse=True)[0]
+
+    async def ensure_waf_block_rule(
+        self,
+        *,
+        hostname: str,
+        list_name: str,
+        allow_page_url: str,
+    ) -> tuple[str, str, str | None]:
+        zone = await self.zone_for_hostname(hostname)
+        zone_id = zone["id"]
+        rule = waf_rule(hostname=hostname, list_name=list_name, allow_page_url=allow_page_url)
+        entrypoint_url = f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint"
+
+        try:
+            ruleset_data = await self._request("GET", entrypoint_url)
+            ruleset = ruleset_data["result"]
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            created = await self._request(
+                "POST",
+                f"/zones/{zone_id}/rulesets",
+                json={
+                    "name": "default",
+                    "kind": "zone",
+                    "phase": "http_request_firewall_custom",
+                    "rules": [rule],
+                },
+            )
+            result = created["result"]
+            created_rule_id = (result.get("rules") or [{}])[0].get("id")
+            return zone_id, result["id"], created_rule_id
+
+        rules = list(ruleset.get("rules") or [])
+        marker = rule["description"]
+        rule_id = None
+        updated_rules = []
+        found = False
+        for existing in rules:
+            if existing.get("description") == marker:
+                merged = {**existing, **rule}
+                rule_id = existing.get("id")
+                updated_rules.append(merged)
+                found = True
+            else:
+                updated_rules.append(existing)
+        if not found:
+            updated_rules.append(rule)
+
+        updated = await self._request(
+            "PUT",
+            f"/zones/{zone_id}/rulesets/{ruleset['id']}",
+            json={
+                "name": ruleset.get("name", "default"),
+                "kind": ruleset.get("kind", "zone"),
+                "phase": "http_request_firewall_custom",
+                "rules": updated_rules,
+            },
+        )
+        result = updated["result"]
+        for updated_rule in result.get("rules") or []:
+            if updated_rule.get("description") == marker:
+                rule_id = updated_rule.get("id")
+                break
+        return zone_id, result["id"], rule_id
+
     async def find_ip_item_id(self, list_id: str, ip: str) -> str | None:
         page = 1
         while True:
@@ -93,3 +199,30 @@ class CloudflareClient:
             f"/accounts/{self.account_id}/rules/lists/{cf_list.id}/items",
             json={"items": [{"id": item_id}]},
         )
+
+
+def waf_rule(*, hostname: str, list_name: str, allow_page_url: str) -> dict:
+    safe_host = hostname.rstrip(".").lower()
+    body = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Access required</title></head>"
+        "<body style='font-family:system-ui;background:#0f1115;color:#fff;padding:40px'>"
+        "<h1>Access required</h1>"
+        f"<p>Your IP is not allowed for {safe_host} yet.</p>"
+        f"<p><a style='color:#00c8f0' href='{allow_page_url}'>Open allow.upbyte.de</a></p>"
+        "</body></html>"
+    )
+    return {
+        "action": "block",
+        "description": f"sms-allow:{safe_host}",
+        "enabled": True,
+        "expression": f'(http.host eq "{safe_host}" and not ip.src in ${list_name})',
+        "action_parameters": {
+            "response": {
+                "status_code": 403,
+                "content_type": "text/html",
+                "content": body,
+            }
+        },
+    }

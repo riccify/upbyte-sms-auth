@@ -3,10 +3,10 @@ import hmac
 import secrets
 from datetime import timedelta, timezone
 
-from app.auth import verify_totp
+from app.auth import verify_totp_secret
 from app.cloudflare import CloudflareClient
 from app.commands import parse_allow_command
-from app.config import AppConfig, UserConfig
+from app.config import AppConfig
 from app.db import Database, parse_iso, utcnow
 
 
@@ -15,43 +15,49 @@ class SmsAllowService:
         self,
         config: AppConfig,
         db: Database,
-        cloudflare: CloudflareClient,
+        cloudflare: CloudflareClient | None = None,
         *,
         code_secret: str,
         public_base_url: str,
+        cloudflare_factory=CloudflareClient,
     ) -> None:
         self.config = config
         self.db = db
         self.cloudflare = cloudflare
         self.code_secret = code_secret
         self.public_base_url = public_base_url.rstrip("/")
+        self.cloudflare_factory = cloudflare_factory
 
     async def handle_sms(self, *, phone: str, text: str) -> str:
-        user = self.config.users_by_phone.get(phone)
-        if not user:
+        sender = self.db.get_sender_by_phone(phone)
+        if not sender:
             raise ValueError("unknown sender")
 
         command = parse_allow_command(text)
-        if not verify_totp(user, command.totp_code):
+        if not verify_totp_secret(sender["totp_secret"], command.totp_code):
             raise ValueError("invalid 2FA code")
 
-        self.resolve_pages(command.page)
+        account = self.db.get_cloudflare_account(command.account)
+        if not account:
+            allowed = ", ".join(row["slug"] for row in self.db.list_cloudflare_accounts())
+            raise ValueError(f"unknown Cloudflare account, use one of: {allowed}")
+
         access_expires_at = utcnow() + command.duration
         code_expires_at = utcnow() + timedelta(minutes=10)
         code = generate_code()
         self.db.create_pending_code(
-            page=command.page,
+            page=command.account,
             ip=command.ip,
             code_hash=self.hash_code(code),
             requester_phone=phone,
-            requester_name=user.name,
+            requester_name=sender["name"],
             access_expires_at=access_expires_at,
             code_expires_at=code_expires_at,
         )
 
         return (
             f"Code: {code}. Enter it at {self.public_base_url}/ "
-            f"within 10 minutes to allow {command.ip} for {command.page}."
+            f"within 10 minutes to allow {command.ip} for {command.account}."
         )
 
     async def verify_browser_code(self, *, code: str, browser_ip: str) -> tuple[bool, str, str | None]:
@@ -70,45 +76,40 @@ class SmsAllowService:
                 None,
             )
 
-        pages = self.resolve_pages(pending["page"])
+        account = self.db.get_cloudflare_account(pending["page"])
+        if not account:
+            return False, "Cloudflare account is no longer configured.", None
+
         access_expires_at = parse_iso(pending["access_expires_at"])
-        for page in pages:
-            list_name = self.config.pages[page].cloudflare_list_name
-            item_id = await self.cloudflare.add_ip(
-                list_name=list_name,
+        client = self.cloudflare_factory(account["api_token"], account["account_id"])
+        try:
+            item_id = await client.add_ip(
+                list_name=account["list_name"],
                 ip=pending["ip"],
                 comment=build_comment(
-                    user=UserConfig(
-                        name=pending["requester_name"],
-                        phone=pending["requester_phone"],
-                        totp_secret="",
-                    ),
-                    page=page,
+                    requester_name=pending["requester_name"],
+                    account=pending["page"],
                     duration=access_expires_at - utcnow(),
                 ),
             )
-            self.db.upsert_grant(
-                page=page,
-                ip=pending["ip"],
-                list_name=list_name,
-                list_item_id=item_id,
-                requester_phone=pending["requester_phone"],
-                requester_name=pending["requester_name"],
-                expires_at=access_expires_at,
-            )
+        finally:
+            await client.close()
+
+        self.db.upsert_grant(
+            page=pending["page"],
+            account_slug=pending["page"],
+            ip=pending["ip"],
+            list_name=account["list_name"],
+            list_item_id=item_id,
+            requester_phone=pending["requester_phone"],
+            requester_name=pending["requester_name"],
+            expires_at=access_expires_at,
+        )
 
         self.db.mark_pending_used(int(pending["id"]))
-        next_url = next_url_for_page(pending["page"])
+        next_url = next_url_for_account(self.db, pending["page"])
         expires = access_expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         return True, f"Access granted until {expires}.", next_url
-
-    def resolve_pages(self, requested: str) -> list[str]:
-        if requested == "all":
-            return sorted(self.config.pages)
-        if requested not in self.config.pages:
-            allowed = ", ".join(sorted([*self.config.pages, "all"]))
-            raise ValueError(f"unknown page, use one of: {allowed}")
-        return [requested]
 
     async def cleanup_expired(self) -> int:
         count = 0
@@ -117,13 +118,20 @@ class SmsAllowService:
             if not self.db.has_active_grant_for_ip(
                 list_name=grant["list_name"],
                 ip=grant["ip"],
+                account_slug=grant["account_slug"] or grant["page"],
                 exclude_grant_id=grant_id,
             ):
-                await self.cloudflare.remove_ip(
-                    list_name=grant["list_name"],
-                    ip=grant["ip"],
-                    list_item_id=grant["list_item_id"],
-                )
+                account = self.db.get_cloudflare_account(grant["account_slug"] or grant["page"])
+                if account:
+                    client = self.cloudflare_factory(account["api_token"], account["account_id"])
+                    try:
+                        await client.remove_ip(
+                            list_name=grant["list_name"],
+                            ip=grant["ip"],
+                            list_item_id=grant["list_item_id"],
+                        )
+                    finally:
+                        await client.close()
             self.db.mark_revoked(grant_id)
             count += 1
         return count
@@ -133,20 +141,17 @@ class SmsAllowService:
         return hmac.new(secret.encode(), code.encode(), hashlib.sha256).hexdigest()
 
 
-def build_comment(*, user: UserConfig, page: str, duration: timedelta) -> str:
+def build_comment(*, requester_name: str, account: str, duration: timedelta) -> str:
     seconds = int(duration.total_seconds())
-    return f"sms-allow page={page} user={user.name} duration_seconds={seconds}"
+    return f"sms-allow account={account} user={requester_name} duration_seconds={seconds}"
 
 
 def generate_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def next_url_for_page(page: str) -> str:
-    hosts = {
-        "gitea": "https://gitea.upbyte.de/",
-        "srvup": "https://srvup.upbyte.de/",
-        "kuma": "https://kuma.upbyte.de/",
-        "uptime": "https://uptime.upbyte.de/",
-    }
-    return hosts.get(page, "https://gitea.upbyte.de/")
+def next_url_for_account(db: Database, account_slug: str) -> str:
+    for host in db.list_protected_hosts():
+        if host["account_slug"] == account_slug and int(host["enabled"]):
+            return f"https://{host['hostname']}/"
+    return "https://allow.upbyte.de/"

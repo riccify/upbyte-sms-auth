@@ -9,6 +9,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     page TEXT NOT NULL,
+    account_slug TEXT,
     ip TEXT NOT NULL,
     list_name TEXT NOT NULL,
     list_item_id TEXT,
@@ -38,6 +39,41 @@ CREATE TABLE IF NOT EXISTS pending_codes (
 
 CREATE INDEX IF NOT EXISTS idx_pending_codes_code_hash ON pending_codes(code_hash);
 CREATE INDEX IF NOT EXISTS idx_pending_codes_expires_at ON pending_codes(code_expires_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cloudflare_accounts (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    api_token TEXT NOT NULL,
+    list_name TEXT NOT NULL DEFAULT 'allow_upbyte',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS protected_hosts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_slug TEXT NOT NULL,
+    hostname TEXT NOT NULL UNIQUE,
+    zone_id TEXT,
+    ruleset_id TEXT,
+    rule_id TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(account_slug) REFERENCES cloudflare_accounts(slug)
+);
+
+CREATE TABLE IF NOT EXISTS senders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL UNIQUE,
+    totp_secret TEXT NOT NULL,
+    setup_token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -72,11 +108,179 @@ class Database:
     def init(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            self._ensure_column(conn, "grants", "account_slug", "TEXT")
+
+    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, kind: str) -> None:
+        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+    def get_setting(self, key: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value)
+                VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def admin_password_hash(self) -> str | None:
+        return self.get_setting("admin_password_hash")
+
+    def set_admin_password_hash(self, value: str) -> None:
+        self.set_setting("admin_password_hash", value)
+
+    def list_cloudflare_accounts(self) -> list[sqlite3.Row]:
+        with self.connect() as conn:
+            return list(conn.execute("SELECT * FROM cloudflare_accounts ORDER BY slug"))
+
+    def get_cloudflare_account(self, slug: str) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT * FROM cloudflare_accounts WHERE slug = ?",
+                (slug,),
+            ).fetchone()
+
+    def upsert_cloudflare_account(
+        self,
+        *,
+        slug: str,
+        name: str,
+        account_id: str,
+        api_token: str,
+        list_name: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cloudflare_accounts (slug, name, account_id, api_token, list_name, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET
+                    name = excluded.name,
+                    account_id = excluded.account_id,
+                    api_token = excluded.api_token,
+                    list_name = excluded.list_name
+                """,
+                (slug, name, account_id, api_token, list_name, iso(utcnow())),
+            )
+
+    def list_protected_hosts(self) -> list[sqlite3.Row]:
+        with self.connect() as conn:
+            return list(
+                conn.execute(
+                    """
+                    SELECT protected_hosts.*, cloudflare_accounts.name AS account_name
+                    FROM protected_hosts
+                    JOIN cloudflare_accounts ON cloudflare_accounts.slug = protected_hosts.account_slug
+                    ORDER BY protected_hosts.hostname
+                    """
+                )
+            )
+
+    def upsert_protected_host(
+        self,
+        *,
+        account_slug: str,
+        hostname: str,
+        zone_id: str | None = None,
+        ruleset_id: str | None = None,
+        rule_id: str | None = None,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO protected_hosts (
+                    account_slug, hostname, zone_id, ruleset_id, rule_id, enabled, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(hostname) DO UPDATE SET
+                    account_slug = excluded.account_slug,
+                    zone_id = COALESCE(excluded.zone_id, protected_hosts.zone_id),
+                    ruleset_id = COALESCE(excluded.ruleset_id, protected_hosts.ruleset_id),
+                    rule_id = COALESCE(excluded.rule_id, protected_hosts.rule_id),
+                    enabled = 1
+                """,
+                (account_slug, hostname, zone_id, ruleset_id, rule_id, iso(utcnow())),
+            )
+
+    def update_protected_host_rule(
+        self,
+        *,
+        hostname: str,
+        zone_id: str,
+        ruleset_id: str,
+        rule_id: str | None,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE protected_hosts
+                SET zone_id = ?, ruleset_id = ?, rule_id = ?
+                WHERE hostname = ?
+                """,
+                (zone_id, ruleset_id, rule_id, hostname),
+            )
+
+    def list_senders(self) -> list[sqlite3.Row]:
+        with self.connect() as conn:
+            return list(conn.execute("SELECT * FROM senders ORDER BY name, phone"))
+
+    def get_sender_by_phone(self, phone: str) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute("SELECT * FROM senders WHERE phone = ?", (phone,)).fetchone()
+
+    def get_sender_by_setup_token(self, setup_token: str) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT * FROM senders WHERE setup_token = ?",
+                (setup_token,),
+            ).fetchone()
+
+    def add_sender(self, *, name: str, phone: str, totp_secret: str, setup_token: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO senders (name, phone, totp_secret, setup_token, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(phone) DO UPDATE SET
+                    name = excluded.name,
+                    totp_secret = excluded.totp_secret,
+                    setup_token = excluded.setup_token
+                """,
+                (name, phone, totp_secret, setup_token, iso(utcnow())),
+            )
+
+    def seed_sender_if_empty(
+        self,
+        *,
+        name: str,
+        phone: str,
+        totp_secret: str,
+        setup_token: str,
+    ) -> None:
+        with self.connect() as conn:
+            has_sender = conn.execute("SELECT 1 FROM senders LIMIT 1").fetchone()
+            if not has_sender:
+                conn.execute(
+                    """
+                    INSERT INTO senders (name, phone, totp_secret, setup_token, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (name, phone, totp_secret, setup_token, iso(utcnow())),
+                )
 
     def upsert_grant(
         self,
         *,
         page: str,
+        account_slug: str | None = None,
         ip: str,
         list_name: str,
         list_item_id: str | None,
@@ -89,11 +293,12 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO grants (
-                    page, ip, list_name, list_item_id, requester_phone, requester_name,
+                    page, account_slug, ip, list_name, list_item_id, requester_phone, requester_name,
                     created_at, expires_at, revoked_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 ON CONFLICT(page, ip) DO UPDATE SET
+                    account_slug = excluded.account_slug,
                     list_name = excluded.list_name,
                     list_item_id = excluded.list_item_id,
                     requester_phone = excluded.requester_phone,
@@ -103,6 +308,7 @@ class Database:
                 """,
                 (
                     page,
+                    account_slug,
                     ip,
                     list_name,
                     list_item_id,
@@ -136,13 +342,17 @@ class Database:
         *,
         list_name: str,
         ip: str,
+        account_slug: str | None = None,
         exclude_grant_id: int | None = None,
     ) -> bool:
         now = iso(utcnow())
         params: list[object] = [list_name, ip, now]
         clause = ""
+        if account_slug is not None:
+            clause += " AND COALESCE(account_slug, page) = ?"
+            params.append(account_slug)
         if exclude_grant_id is not None:
-            clause = "AND id != ?"
+            clause += " AND id != ?"
             params.append(exclude_grant_id)
 
         with self.connect() as conn:

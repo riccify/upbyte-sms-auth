@@ -90,5 +90,6 @@ class CloudflareClient:
 
         await self._request(
             "DELETE",
-            f"/accounts/{self.account_id}/rules/lists/{cf_list.id}/items/{item_id}",
+            f"/accounts/{self.account_id}/rules/lists/{cf_list.id}/items",
+            json={"items": [{"id": item_id}]},
         )

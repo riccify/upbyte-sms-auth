@@ -69,22 +69,20 @@ async def allow_form(request: Request) -> HTMLResponse:
 async def verify_code(request: Request):
     code = await verify_form_data(request)
     try:
-        ok, message, next_url = await request.app.state.service.verify_browser_code(
+        ok, message = await request.app.state.service.verify_browser_code(
             code=code,
             browser_ip=client_ip(request),
         )
     except Exception as exc:
-        ok, message, next_url = False, f"Cloudflare update failed: {exc}", None
-    if ok and next_url:
-        return RedirectResponse(next_url, status_code=303)
+        ok, message = False, f"Cloudflare update failed: {exc}"
 
     return HTMLResponse(
         render_allow_page(
             ip=client_ip(request),
             message=message,
-            message_tone="error",
+            message_tone="info" if ok else "error",
         ),
-        status_code=400,
+        status_code=200 if ok else 400,
     )
 
 

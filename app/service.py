@@ -60,25 +60,24 @@ class SmsAllowService:
             f"within 10 minutes to allow {command.ip} for {command.account}."
         )
 
-    async def verify_browser_code(self, *, code: str, browser_ip: str) -> tuple[bool, str, str | None]:
+    async def verify_browser_code(self, *, code: str, browser_ip: str) -> tuple[bool, str]:
         normalized_code = "".join(ch for ch in code.strip() if ch.isdigit())
         if len(normalized_code) != 6:
-            return False, "Code must have 6 digits.", None
+            return False, "Code must have 6 digits."
 
         pending = self.db.get_active_pending_code(self.hash_code(normalized_code))
         if not pending:
-            return False, "Code is invalid or expired.", None
+            return False, "Code is invalid or expired."
 
         if pending["ip"] != browser_ip:
             return (
                 False,
                 f"This code is for IP {pending['ip']}, but this browser uses {browser_ip}.",
-                None,
             )
 
         account = self.db.get_cloudflare_account(pending["page"])
         if not account:
-            return False, "Cloudflare account is no longer configured.", None
+            return False, "Cloudflare account is no longer configured."
 
         access_expires_at = parse_iso(pending["access_expires_at"])
         client = self.cloudflare_factory(account["api_token"], account["account_id"])
@@ -107,9 +106,8 @@ class SmsAllowService:
         )
 
         self.db.mark_pending_used(int(pending["id"]))
-        next_url = next_url_for_account(self.db, pending["page"])
         expires = access_expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        return True, f"Access granted until {expires}.", next_url
+        return True, f"{pending['ip']} is allowlisted for {pending['page']} until {expires}."
 
     async def cleanup_expired(self) -> int:
         count = 0
@@ -149,9 +147,3 @@ def build_comment(*, requester_name: str, account: str, duration: timedelta) -> 
 def generate_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
-
-def next_url_for_account(db: Database, account_slug: str) -> str:
-    for host in db.list_protected_hosts():
-        if host["account_slug"] == account_slug and int(host["enabled"]):
-            return f"https://{host['hostname']}/"
-    return "https://allow.upbyte.de/"

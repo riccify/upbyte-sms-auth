@@ -89,14 +89,13 @@ async def test_sms_creates_browser_code_before_cloudflare_allow(tmp_path) -> Non
     assert code
     assert fake_cloudflare.added == []
 
-    ok, message, next_url = await service.verify_browser_code(
+    ok, message = await service.verify_browser_code(
         code=code.group(1),
         browser_ip="198.51.100.10",
     )
 
     assert ok is True
-    assert "Access granted" in message
-    assert next_url == "https://allow.upbyte.de/"
+    assert "allowlisted" in message
     assert fake_cloudflare.added[0][0:2] == ("allow_upbyte", "198.51.100.10")
 
 
@@ -113,14 +112,13 @@ async def test_browser_code_is_bound_to_requested_ip(tmp_path) -> None:
     code = re.search(r"\b(\d{6})\b", reply)
     assert code
 
-    ok, message, next_url = await service.verify_browser_code(
+    ok, message = await service.verify_browser_code(
         code=code.group(1),
         browser_ip="203.0.113.9",
     )
 
     assert ok is False
     assert "198.51.100.10" in message
-    assert next_url is None
 
 
 @pytest.mark.anyio

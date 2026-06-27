@@ -65,7 +65,7 @@ def render_allow_page(
     body {{ min-height: 100vh; display: grid; place-items: center; padding: 28px; }}
     .shell {{ width: min(1040px, 100%); display: grid; gap: 18px; }}
     .topbar {{
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 24px;
+      display: block;
     }}
     .eyebrow {{
       margin: 0; color: var(--cyan); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -73,13 +73,6 @@ def render_allow_page(
     }}
     h1 {{ margin: 4px 0; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: 0; }}
     p {{ color: var(--secondary); }}
-    .context {{
-      min-width: 230px; display: flex; gap: 12px; align-items: center; padding: 12px 14px;
-      background: var(--graphite); border: 1px solid var(--border); border-radius: 8px;
-    }}
-    .pulse {{ width: 10px; height: 10px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 6px rgba(34,197,94,.12); }}
-    .context strong, .context small {{ display: block; }}
-    .context small {{ color: var(--muted); margin-top: 2px; }}
     .grid {{ display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }}
     .panel {{
       background: var(--graphite); border: 1px solid var(--border); border-radius: 8px; padding: 22px;
@@ -110,12 +103,11 @@ def render_allow_page(
     .row strong {{ text-align: right; }}
     .notice {{ margin-bottom: 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); }}
     .notice.error {{ color: #fecaca; background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.22); }}
-    .notice.info {{ color: var(--secondary); background: var(--slate); }}
+    .notice.info {{ color: #bbf7d0; background: rgba(34,197,94,.1); border-color: rgba(34,197,94,.24); }}
     .muted {{ color: var(--muted); font-size: .88rem; }}
     @media (max-width: 820px) {{
       body {{ padding: 18px; place-items: start center; }}
       .topbar, .grid {{ grid-template-columns: 1fr; flex-direction: column; }}
-      .context {{ width: 100%; }}
     }}
   </style>
 </head>
@@ -126,13 +118,6 @@ def render_allow_page(
         <p class="eyebrow">Upbyte Access</p>
         <h1>Temporary unlock</h1>
         <p>Enter the SMS code to allow this browser IP through Cloudflare.</p>
-      </div>
-      <div class="context">
-        <span class="pulse"></span>
-        <div>
-          <strong>Cloudflare protected</strong>
-          <small>{html.escape(ip)}</small>
-        </div>
       </div>
     </header>
 
@@ -150,7 +135,8 @@ def render_allow_page(
         </form>
         <div class="details">
           <div class="row"><span>Your IP</span><strong><code>{html.escape(ip)}</code></strong></div>
-          <div class="row"><span>SMS format</span><strong><code>allow upbyte {html.escape(ip)} 1h 123456</code></strong></div>
+          <div class="row"><span>SMS format</span><strong><code>allow upbyte {html.escape(ip)} &lt;time&gt; &lt;2FA Code&gt;</code></strong></div>
+          <p class="muted">Time values: <code>1h</code> hour, <code>1d</code> day, <code>1w</code> week, <code>1m</code> month.</p>
         </div>
       </article>
     </section>

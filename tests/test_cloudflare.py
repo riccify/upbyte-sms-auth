@@ -1,6 +1,6 @@
 import pytest
 
-from app.cloudflare import CloudflareClient
+from app.cloudflare import CloudflareClient, waf_rule
 
 
 class FakeResponse:
@@ -62,3 +62,11 @@ async def test_find_ip_uses_cloudflare_safe_page_size() -> None:
 
     _, _, kwargs = fake.calls[-1]
     assert kwargs["params"]["per_page"] == 100
+
+
+def test_waf_rule_does_not_use_custom_response() -> None:
+    rule = waf_rule(hostname="gitea.upbyte.de", list_name="allow_upbyte")
+
+    assert rule["action"] == "block"
+    assert "action_parameters" not in rule
+    assert rule["expression"] == '(http.host eq "gitea.upbyte.de" and not ip.src in $allow_upbyte)'

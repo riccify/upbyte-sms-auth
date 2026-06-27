@@ -34,7 +34,15 @@ class CloudflareClient:
 
     async def _request(self, method: str, url: str, **kwargs) -> dict:
         response = await self.client.request(method, url, **kwargs)
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            try:
+                data = response.json()
+                errors = data.get("errors") or data
+            except ValueError:
+                errors = response.text
+            raise CloudflareError(f"Cloudflare API HTTP {response.status_code}: {errors}") from exc
         data = response.json()
         if not data.get("success", False):
             errors = data.get("errors") or []
@@ -96,9 +104,10 @@ class CloudflareClient:
         list_name: str,
         allow_page_url: str,
     ) -> tuple[str, str, str | None]:
+        _ = allow_page_url
         zone = await self.zone_for_hostname(hostname)
         zone_id = zone["id"]
-        rule = waf_rule(hostname=hostname, list_name=list_name, allow_page_url=allow_page_url)
+        rule = waf_rule(hostname=hostname, list_name=list_name)
         entrypoint_url = f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint"
 
         try:
@@ -201,28 +210,11 @@ class CloudflareClient:
         )
 
 
-def waf_rule(*, hostname: str, list_name: str, allow_page_url: str) -> dict:
+def waf_rule(*, hostname: str, list_name: str) -> dict:
     safe_host = hostname.rstrip(".").lower()
-    body = (
-        "<!doctype html><html><head><meta charset='utf-8'>"
-        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Access required</title></head>"
-        "<body style='font-family:system-ui;background:#0f1115;color:#fff;padding:40px'>"
-        "<h1>Access required</h1>"
-        f"<p>Your IP is not allowed for {safe_host} yet.</p>"
-        f"<p><a style='color:#00c8f0' href='{allow_page_url}'>Open allow.upbyte.de</a></p>"
-        "</body></html>"
-    )
     return {
         "action": "block",
         "description": f"sms-allow:{safe_host}",
         "enabled": True,
         "expression": f'(http.host eq "{safe_host}" and not ip.src in ${list_name})',
-        "action_parameters": {
-            "response": {
-                "status_code": 403,
-                "content_type": "text/html",
-                "content": body,
-            }
-        },
     }

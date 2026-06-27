@@ -23,7 +23,15 @@ class AppConfig:
 
 
 def normalize_phone(phone: str) -> str:
-    return "".join(ch for ch in phone.strip() if ch == "+" or ch.isdigit())
+    raw = phone.strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if raw.startswith("+"):
+        return f"+{digits}"
+    if digits.startswith("00"):
+        return f"+{digits[2:]}"
+    if digits.startswith("49") and len(digits) > 10:
+        return f"+{digits}"
+    return digits
 
 
 def load_config(path: str) -> AppConfig:

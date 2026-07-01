@@ -2,22 +2,26 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import re
 import secrets
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import pyotp
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.cloudflare import CloudflareClient
+from app.commands import TIME_VALUES
 from app.config import normalize_phone
-from app.db import Database
+from app.db import Database, parse_iso, utcnow
 from app.web import qr_data_uri
 
 
 SESSION_COOKIE = "sms_allow_admin"
+LOCAL_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 
 def clean_slug(value: str) -> str:
@@ -32,6 +36,21 @@ def clean_hostname(value: str) -> str:
     if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", hostname):
         raise ValueError("invalid hostname")
     return hostname
+
+
+def clean_ip(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError as exc:
+        raise ValueError("invalid IP address") from exc
+
+
+def format_datetime(value: str) -> str:
+    try:
+        dt = parse_iso(value)
+    except ValueError:
+        return value
+    return dt.astimezone(LOCAL_TIMEZONE).strftime("%d.%m.%Y %H:%M Uhr")
 
 
 def hash_password(password: str) -> str:
@@ -241,7 +260,7 @@ def dashboard(db: Database, base_url: str, *, message: str = "", error: str = ""
           <td><code>{html.escape(row['account_slug'] or row['page'])}</code></td>
           <td><code>{html.escape(row['ip'])}</code></td>
           <td>{html.escape(row['requester_name'])}<br><span class="muted">{html.escape(row['requester_phone'])}</span></td>
-          <td><code>{html.escape(row['expires_at'])}</code></td>
+          <td><code>{html.escape(format_datetime(row['expires_at']))}</code></td>
           <td>
             <form method="post" action="/admin/grants/revoke">
               <input type="hidden" name="grant_id" value="{int(row['id'])}" />
@@ -283,6 +302,23 @@ def dashboard(db: Database, base_url: str, *, message: str = "", error: str = ""
               <label><span>Cloudflare account</span><select name="account_slug">{account_options}</select></label>
               <label><span>Hostname</span><input name="hostname" placeholder="gitea.upbyte.de" /></label>
               <button type="submit">Create or update WAF rule</button>
+            </form>
+          </article>
+
+          <article class="panel wide">
+            <h2>Manual Allow</h2>
+            <form method="post" action="/admin/grants/allow">
+              <label><span>Cloudflare account</span><select name="account_slug">{account_options}</select></label>
+              <label><span>IP address</span><input name="ip" placeholder="178.203.24.2" /></label>
+              <label><span>Expires after</span>
+                <select name="time">
+                  <option value="1h">1 hour</option>
+                  <option value="1d">1 day</option>
+                  <option value="1w">1 week</option>
+                  <option value="1m">1 month</option>
+                </select>
+              </label>
+              <button type="submit">Allow IP</button>
             </form>
           </article>
         </section>
@@ -405,6 +441,41 @@ def save_sender(db: Database, data: dict[str, str]) -> str:
         setup_token=secrets.token_urlsafe(32),
     )
     return f"Sender {phone} saved. Use the private QR link below."
+
+
+async def manual_allow_ip(db: Database, data: dict[str, str]) -> str:
+    account_slug = clean_slug(data.get("account_slug", ""))
+    ip = clean_ip(data.get("ip", ""))
+    time_value = data.get("time", "").lower()
+    if time_value not in TIME_VALUES:
+        raise ValueError("time must be one of: 1h, 1d, 1w, 1m")
+
+    account = db.get_cloudflare_account(account_slug)
+    if not account:
+        raise ValueError("Cloudflare account not found")
+
+    expires_at = utcnow() + TIME_VALUES[time_value]
+    client = CloudflareClient(account["api_token"], account["account_id"])
+    try:
+        list_item_id = await client.add_ip(
+            list_name=account["list_name"],
+            ip=ip,
+            comment=f"manual admin allow for {account_slug}",
+        )
+    finally:
+        await client.close()
+
+    db.upsert_grant(
+        page=account_slug,
+        account_slug=account_slug,
+        ip=ip,
+        list_name=account["list_name"],
+        list_item_id=list_item_id,
+        requester_phone="admin",
+        requester_name="Admin",
+        expires_at=expires_at,
+    )
+    return f"Allowed {ip} for {account_slug} until {format_datetime(expires_at.isoformat())}."
 
 
 async def revoke_grant(db: Database, grant_id: int) -> str:

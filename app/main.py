@@ -10,6 +10,7 @@ from app.admin import (
     form,
     hash_password,
     login_page,
+    manual_allow_ip,
     redirect,
     require_admin,
     revoke_grant,
@@ -218,6 +219,18 @@ async def admin_grant_revoke(request: Request):
     data = await form(request)
     try:
         message = await revoke_grant(request.app.state.db, int(data.get("grant_id", "0")))
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
+    except Exception as exc:
+        return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))
+
+
+@app.post("/admin/grants/allow")
+async def admin_grant_allow(request: Request):
+    if not require_admin(request):
+        return login_page()
+    data = await form(request)
+    try:
+        message = await manual_allow_ip(request.app.state.db, data)
         return dashboard(request.app.state.db, request.app.state.settings.public_base_url, message=message)
     except Exception as exc:
         return dashboard(request.app.state.db, request.app.state.settings.public_base_url, error=str(exc))

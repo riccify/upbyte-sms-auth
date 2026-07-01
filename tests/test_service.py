@@ -7,7 +7,7 @@ import pytest
 import app.admin
 from app.config import AppConfig, PageConfig, UserConfig
 from app.db import Database, utcnow
-from app.admin import revoke_grant
+from app.admin import format_datetime, manual_allow_ip, revoke_grant
 from app.service import SmsAllowService
 
 
@@ -177,3 +177,27 @@ async def test_admin_revoke_removes_active_grant(tmp_path, monkeypatch) -> None:
     assert "198.51.100.10" in message
     assert service.db.active_grants() == []
     assert fake_cloudflare.removed == [("allow_upbyte", "198.51.100.10", "item-id")]
+
+
+@pytest.mark.anyio
+async def test_admin_manual_allow_adds_active_grant(tmp_path, monkeypatch) -> None:
+    service = make_service(tmp_path)
+    fake_cloudflare = FakeCloudflare()
+    monkeypatch.setattr(app.admin, "CloudflareClient", lambda token, account_id: fake_cloudflare)
+
+    message = await manual_allow_ip(
+        service.db,
+        {"account_slug": "upbyte", "ip": "198.51.100.10", "time": "1h"},
+    )
+
+    active_grants = service.db.active_grants()
+    assert "198.51.100.10" in message
+    assert active_grants[0]["ip"] == "198.51.100.10"
+    assert active_grants[0]["requester_name"] == "Admin"
+    assert fake_cloudflare.added == [
+        ("allow_upbyte", "198.51.100.10", "manual admin allow for upbyte")
+    ]
+
+
+def test_format_datetime_uses_german_display() -> None:
+    assert format_datetime("2026-07-01T12:34:00+00:00") == "01.07.2026 14:34 Uhr"

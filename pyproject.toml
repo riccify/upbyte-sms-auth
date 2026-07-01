@@ -15,7 +15,8 @@ dependencies = [
   "pydantic-settings>=2.4.0",
   "pyotp>=2.9.0",
   "python-multipart>=0.0.20",
-  "qrcode[pil]>=8.0"
+  "qrcode[pil]>=8.0",
+  "tzdata>=2025.2"
 ]
 
 [project.optional-dependencies]
